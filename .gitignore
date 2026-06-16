@@ -1,0 +1,7 @@
+target/
+*.class
+*.log
+*.jar
+.idea/
+__pycache__/
+access.log

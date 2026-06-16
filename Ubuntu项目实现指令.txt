@@ -1,0 +1,569 @@
+说明：
+1. 本文档用于在 Ubuntu 虚拟机新环境中，从零复现本项目。
+2. 项目技术路线：Ubuntu + Java11 + Hadoop HDFS + Spark 3.0.2 + Scala + SBT + Python 可视化。
+3. 项目目录统一使用：~/SparkLogAnalysis，项目中为：/home/ttl/SparkLogAnalysis。
+4. 数据文件为 access.log，共 1000000 行。
+5. 若要复现论文中的完全相同数值，必须使用原始 access.log，不要重新生成数据。
+
+########################
+一、准备项目目录与数据文件
+########################
+
+1. 创建项目目录：
+
+mkdir -p ~/SparkLogAnalysis
+cd ~/SparkLogAnalysis
+
+2. 将 U 盘中的 access.log 复制到项目目录：
+/SparkLogAnalysis/access.log
+
+3. 检查数据文件：
+
+cd ~/SparkLogAnalysis
+ls -lh access.log
+wc -l access.log
+head access.log
+
+正常结果：
+1000000 access.log
+
+#############################
+二、安装基础环境
+#############################
+
+1. 更新软件源：
+
+sudo apt update
+
+2. 安装 Java、Python、pip、wget、curl、ssh 等工具：
+
+sudo apt install -y openjdk-11-jdk python3 python3-pip wget curl vim openssh-server openssh-client net-tools
+
+3. 检查版本：
+
+java -version
+python3 --version
+pip3 --version
+ssh -V
+
+4. 查看 Java 路径：
+
+readlink -f $(which java)
+
+本项目 Java 路径为：
+/usr/lib/jvm/java-11-openjdk-amd64/bin/java
+
+5. 配置 JAVA_HOME：
+
+echo 'export JAVA_HOME=/usr/lib/jvm/java-11-openjdk-amd64' >> ~/.bashrc
+echo 'export PATH=$JAVA_HOME/bin:$PATH' >> ~/.bashrc
+source ~/.bashrc
+
+6. 验证：
+
+echo $JAVA_HOME
+java -version
+
+################################
+三、安装 Hadoop 3.3.6
+################################
+
+1. 创建软件目录：
+
+cd ~
+mkdir -p software
+cd software
+
+2. 下载 Hadoop：
+
+wget https://mirrors.tuna.tsinghua.edu.cn/apache/hadoop/common/hadoop-3.3.6/hadoop-3.3.6.tar.gz
+
+如果下载慢或失败，可换 Apache 归档源：
+
+wget https://archive.apache.org/dist/hadoop/common/hadoop-3.3.6/hadoop-3.3.6.tar.gz
+
+3. 检查下载包：
+
+ls -lh hadoop-3.3.6.tar.gz
+tar -tzf hadoop-3.3.6.tar.gz | head
+
+4. 解压并移动：
+
+tar -zxvf hadoop-3.3.6.tar.gz
+mv hadoop-3.3.6 ~/hadoop
+
+5. 配置 Hadoop 环境变量：
+
+echo 'export HADOOP_HOME=$HOME/hadoop' >> ~/.bashrc
+echo 'export HADOOP_CONF_DIR=$HADOOP_HOME/etc/hadoop' >> ~/.bashrc
+echo 'export PATH=$HADOOP_HOME/bin:$HADOOP_HOME/sbin:$PATH' >> ~/.bashrc
+source ~/.bashrc
+
+6. 验证 Hadoop：
+
+hadoop version
+
+正常应显示 Hadoop 3.3.6。
+
+################################
+四、配置 HDFS 伪分布式环境
+################################
+
+1. 配置 hadoop-env.sh：
+
+echo 'export JAVA_HOME=/usr/lib/jvm/java-11-openjdk-amd64' >> ~/hadoop/etc/hadoop/hadoop-env.sh
+
+2. 配置 core-site.xml：
+
+cat > ~/hadoop/etc/hadoop/core-site.xml << 'EOF_CORE'
+<configuration>
+    <property>
+        <name>fs.defaultFS</name>
+        <value>hdfs://localhost:9000</value>
+    </property>
+</configuration>
+EOF_CORE
+
+3. 配置 hdfs-site.xml：
+
+cat > ~/hadoop/etc/hadoop/hdfs-site.xml << 'EOF_HDFS'
+<configuration>
+    <property>
+        <name>dfs.replication</name>
+        <value>1</value>
+    </property>
+
+    <property>
+        <name>dfs.namenode.name.dir</name>
+        <value>file:/home/ttl/hadoopdata/name</value>
+    </property>
+
+    <property>
+        <name>dfs.datanode.data.dir</name>
+        <value>file:/home/ttl/hadoopdata/data</value>
+    </property>
+</configuration>
+EOF_HDFS
+
+4. 创建 HDFS 本地数据目录：
+
+mkdir -p ~/hadoopdata/name
+mkdir -p ~/hadoopdata/data
+
+5. 检查配置文件：
+
+cat ~/hadoop/etc/hadoop/core-site.xml
+cat ~/hadoop/etc/hadoop/hdfs-site.xml
+
+####################
+五、配置 SSH 免密登录
+####################
+
+1. 启动 SSH 服务：
+
+sudo systemctl start ssh
+sudo systemctl enable ssh
+
+2. 查看状态：
+
+systemctl status ssh
+
+
+3. 生成 SSH 密钥：
+
+ssh-keygen -t rsa -P "" -f ~/.ssh/id_rsa
+
+
+4. 添加授权：
+
+cat ~/.ssh/id_rsa.pub >> ~/.ssh/authorized_keys
+chmod 600 ~/.ssh/authorized_keys
+
+5. 测试：
+ssh localhost
+
+6.退出：
+exit
+
+########################
+六、格式化并启动 HDFS
+########################
+
+1. 格式化 NameNode：
+
+hdfs namenode -format
+
+
+2. 启动 HDFS：
+
+start-dfs.sh
+
+
+######################
+七、上传 access.log 到 HDFS
+######################
+
+1. 进入项目目录：
+
+cd ~/SparkLogAnalysis
+ls -lh access.log
+
+2. 创建 HDFS 输入目录：
+
+hdfs dfs -mkdir -p /user/input
+
+3. 上传 access.log：
+
+hdfs dfs -put access.log /user/input/access.log
+
+如果提示文件已存在先删除原文件然后重新导入：
+
+hdfs dfs -rm /user/input/access.log
+hdfs dfs -put access.log /user/input/access.log
+
+4. 验证上传：
+
+hdfs dfs -ls -h /user/input
+hdfs dfs -cat /user/input/access.log | head
+
+说明：如果出现 cat: Unable to write to output stream，不影响数据，是 head 提前关闭管道造成的。
+
+####################
+八、安装 Spark 3.0.2
+#####################
+
+1. 进入软件目录：
+
+cd ~/software
+
+2. 安装 aria2 多线程下载工具，因为单线程下载太慢而源Apache太慢，国内镜像很多404notfound：
+
+sudo apt install -y aria2
+
+3. 下载 Spark：
+
+aria2c -x 16 -s 16 -k 1M https://repo.huaweicloud.com/apache/spark/spark-3.0.2/spark-3.0.2-bin-hadoop3.2.tgz
+
+
+4. 检查压缩包：
+
+ls -lh spark-3.0.2-bin-hadoop3.2.tgz
+tar -tzf spark-3.0.2-bin-hadoop3.2.tgz | head
+
+5. 解压并移动：
+
+tar -zxvf spark-3.0.2-bin-hadoop3.2.tgz
+mv spark-3.0.2-bin-hadoop3.2 ~/spark
+
+6. 配置环境变量：
+
+echo 'export SPARK_HOME=$HOME/spark' >> ~/.bashrc
+echo 'export PATH=$SPARK_HOME/bin:$SPARK_HOME/sbin:$PATH' >> ~/.bashrc
+source ~/.bashrc
+
+7. 验证：
+
+spark-submit --version
+
+
+########################
+九、安装 SBT 1.x版本
+########################
+
+默认 sbt 2.x 要求 JDK17。而本项目使用 JDK11，所以安装 sbt 1.x。
+
+1. 安装依赖：
+
+sudo apt-get update
+sudo apt-get install apt-transport-https curl gnupg -y
+
+2. 添加 sbt 公钥：
+
+sudo mkdir -p /etc/apt/keyrings
+curl -sL "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x2EE0EA64E40A89B84B2DF73499E82A75642AC823" | sudo gpg --dearmor -o /etc/apt/keyrings/scalasbt.gpg
+
+3. 添加 sbt 软件源：
+
+echo "deb [signed-by=/etc/apt/keyrings/scalasbt.gpg] https://repo.scala-sbt.org/scalasbt/debian all main" | sudo tee /etc/apt/sources.list.d/sbt.list
+
+4. 更新源：
+
+sudo apt-get update
+
+5. 查看可用版本：
+
+apt-cache madison sbt
+apt-cache policy sbt
+
+6. 指定安装 sbt 1.12.12：
+
+sudo apt install -y sbt=1.12.12
+
+7. 防止自动升级到 sbt 2.x：
+
+sudo apt-mark hold sbt
+
+
+####################
+十、创建 Scala + SBT 项目
+####################
+
+1. 进入项目目录：
+
+cd ~/SparkLogAnalysis
+
+2. 创建源码目录：
+
+mkdir -p src/main/scala
+
+3. 创建 build.sbt：
+
+nano build.sbt
+
+写入：
+
+name := "SparkLogAnalysis"
+
+version := "1.0"
+
+scalaVersion := "2.12.15"
+
+libraryDependencies ++= Seq(
+  "org.apache.spark" %% "spark-core" % "3.0.2",
+  "org.apache.spark" %% "spark-sql"  % "3.0.2"
+)
+
+nano 保存退出：
+Ctrl + O
+Enter
+Ctrl + X
+
+4. 创建 LogAnalysis.scala：
+
+nano src/main/scala/LogAnalysis.scala
+
+写入：
+
+import org.apache.spark.sql.{SparkSession, DataFrame}
+import org.apache.spark.sql.functions._
+
+object LogAnalysis {
+  def main(args: Array[String]): Unit = {
+
+    // 1. 创建 SparkSession
+    val spark = SparkSession.builder()
+      .appName("LogAnalysis")
+      .master("local[*]")
+      .getOrCreate()
+
+    import spark.implicits._
+
+    // 2. 读取 HDFS 上的 CSV 文件
+    val df: DataFrame = spark.read
+      .option("header", "false")
+      .option("inferSchema", "true")
+      .csv("/user/input/access.log")
+      .toDF("userId", "pageUrl", "visitTime", "statusCode", "ipAddress")
+
+    // 缓存数据，后续多次统计复用
+    df.cache()
+
+    // ========== 指标 1：PV ==========
+    val pv = df.count()
+    println(s"[结果] PV (页面总浏览量): $pv")
+
+    // ========== 指标 2：UV ==========
+    val uv = df.select("userId").distinct().count()
+    println(s"[结果] UV (独立访客数): $uv")
+
+    // ========== 指标 3：Top 10 页面 ==========
+    println("[结果] Top 10 热门页面:")
+    df.groupBy("pageUrl")
+      .count()
+      .orderBy(desc("count"))
+      .limit(10)
+      .show(false)
+
+    // ========== 指标 4：状态码分布 ==========
+    println("[结果] 状态码分布:")
+    df.groupBy("statusCode")
+      .count()
+      .withColumn("percentage", round(col("count") / pv * 100, 2))
+      .orderBy(desc("count"))
+      .show(false)
+
+    // ========== 指标 5：小时访问量趋势 ==========
+    println("[结果] 小时访问量趋势 (前 20 行):")
+    df.withColumn("hour", substring(col("visitTime"), 1, 13))
+      .groupBy("hour")
+      .count()
+      .orderBy("hour")
+      .show(20, false)
+
+    // 释放缓存
+    df.unpersist()
+    spark.stop()
+  }
+}
+
+5. 检查文件：
+
+find . -maxdepth 4 -type f
+cat build.sbt
+cat src/main/scala/LogAnalysis.scala
+
+6. 编译打包：
+
+cd ~/SparkLogAnalysis
+sbt package
+
+出现[success]代表成功
+
+##############################
+十一、运行 Spark 程序复现控制台结果
+##############################
+
+1. 确认 HDFS 已启动：
+
+jps
+
+如果没有 NameNode、DataNode、SecondaryNameNode：
+
+start-dfs.sh
+
+2. 确认 HDFS 中有数据：
+
+hdfs dfs -ls -h /user/input
+
+
+3. 确认 jar 包：
+
+cd ~/SparkLogAnalysis
+ls target/scala-2.12/
+
+
+4. 运行程序并输出到文件（显示关键结果，屏蔽其他）：
+
+spark-submit \
+  --conf spark.ui.showConsoleProgress=false \
+  --class LogAnalysis \
+  --master local[*] \
+  target/scala-2.12/sparkloganalysis_2.12-1.0.jar \
+  2>/dev/null | grep -E "^\[结果\]|^\+|^\|" | tee run_key_result.txt
+
+最终关键结果保存到：
+run_key_result.txt
+
+######################################
+十二、创建 SaveResults.scala 保存 CSV 结果
+######################################
+
+如果还要复现论文中的 CSV 和图表，继续创建 SaveResults.scala。
+
+1. 创建 SaveResults.scala：
+
+cd ~/SparkLogAnalysis
+nano src/main/scala/SaveResults.scala
+
+写入：
+
+import org.apache.spark.sql.{SparkSession, DataFrame}
+import org.apache.spark.sql.functions._
+
+object SaveResults {
+  def main(args: Array[String]): Unit = {
+
+    val spark = SparkSession.builder()
+      .appName("SaveResults")
+      .master("local[*]")
+      .getOrCreate()
+
+    val df: DataFrame = spark.read
+      .option("header", "false")
+      .option("inferSchema", "true")
+      .csv("/user/input/access.log")
+      .toDF("userId", "pageUrl", "visitTime", "statusCode", "ipAddress")
+
+    df.cache()
+
+    val pv = df.count()
+
+    df.groupBy("pageUrl")
+      .count()
+      .orderBy(desc("count"))
+      .limit(10)
+      .coalesce(1)
+      .write
+      .mode("overwrite")
+      .option("header", "true")
+      .csv("/user/output/top10_pages")
+
+    df.groupBy("statusCode")
+      .count()
+      .withColumn("percentage", round(col("count") / pv * 100, 2))
+      .orderBy(desc("count"))
+      .coalesce(1)
+      .write
+      .mode("overwrite")
+      .option("header", "true")
+      .csv("/user/output/status_distribution")
+
+    df.withColumn("hour", substring(col("visitTime"), 1, 13))
+      .groupBy("hour")
+      .count()
+      .orderBy("hour")
+      .coalesce(1)
+      .write
+      .mode("overwrite")
+      .option("header", "true")
+      .csv("/user/output/hourly_trend")
+
+    println("[完成] 三个统计结果已写入 HDFS：/user/output/")
+
+    df.unpersist()
+    spark.stop()
+  }
+}
+
+2. 重新编译：
+
+sbt package
+
+3. 运行 SaveResults：
+
+spark-submit \
+  --class SaveResults \
+  --master local[*] \
+  target/scala-2.12/sparkloganalysis_2.12-1.0.jar
+
+4. 检查 HDFS 输出：
+
+hdfs dfs -ls /user/output
+hdfs dfs -ls /user/output/top10_pages
+hdfs dfs -ls /user/output/status_distribution
+hdfs dfs -ls /user/output/hourly_trend
+
+###########################
+十三、导出 HDFS 结果到本地 CSV
+##########################
+
+1. 创建本地 results 目录：
+
+cd ~/SparkLogAnalysis
+mkdir -p results
+
+2. 导出 CSV：
+
+hdfs dfs -getmerge /user/output/top10_pages results/top10_pages.csv
+hdfs dfs -getmerge /user/output/status_distribution results/status_distribution.csv
+hdfs dfs -getmerge /user/output/hourly_trend results/hourly_trend.csv
+
+3. 检查结果：
+
+ls -lh results
+cat results/top10_pages.csv
+cat results/status_distribution.csv
+head results/hourly_trend.csv
+
+4.如果是头歌或其他实验平台可以直接传入主机，如果是虚拟机可以用u盘传
+
